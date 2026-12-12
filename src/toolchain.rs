@@ -4,7 +4,7 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-use pulsar_platforms::{BuildSettings, Requirement, TargetContext, TargetPlatform, rust_target};
+use pulsar_platforms::{BuildSettings, Requirement, TargetContext, TargetPlatform, std_target};
 
 /// What a game's program and libraries are linked with: each searches its own
 /// folder for the libraries beside it, and the engine's shared libraries link
@@ -60,7 +60,7 @@ fn settings(
 }
 
 pub(crate) fn requirements(context: &TargetContext<'_>) -> Vec<Requirement> {
-    let mut found = vec![rust_target(context.platform, context.project_root)];
+    let mut found = vec![std_target(context.platform, context.project_root)];
     if cfg!(target_os = "linux") && Some(context.platform) == TargetPlatform::host() {
         found.push(native("C compiler", "cc", "Install gcc or clang"));
         found.push(native(

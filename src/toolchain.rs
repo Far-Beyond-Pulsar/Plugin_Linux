@@ -45,14 +45,19 @@ fn settings(
             flags.extend(ours.iter().map(|flag| (*flag).to_owned()));
             ("CARGO_ENCODED_RUSTFLAGS".to_owned(), flags.join(""))
         }
-        // Joined with what the project's own Cargo configuration says.
-        None => (
-            format!(
+        // Cargo joins this with what the project's own configuration says.
+        // What the user's environment already holds in it stays.
+        None => {
+            let variable = format!(
                 "CARGO_TARGET_{}_RUSTFLAGS",
                 triple.replace('-', "_").to_uppercase()
-            ),
-            ours.join(" "),
-        ),
+            );
+            let mut flags = ours.join(" ");
+            if let Some(theirs) = text(&variable).filter(|theirs| !theirs.trim().is_empty()) {
+                flags = format!("{} {flags}", theirs.trim());
+            }
+            (variable, flags)
+        }
     };
     Ok(BuildSettings {
         env: vec![variable],
@@ -66,8 +71,12 @@ pub(crate) fn requirements(context: &TargetContext<'_>) -> Vec<Requirement> {
         found.push(native(
             "pkg-config",
             "pkg-config",
-            "Install pkg-config and the development packages the engine links",
+            "Install pkg-config and the development packages the engine links (on Debian and \
+             Ubuntu: libasound2-dev libudev-dev libfontconfig-dev libxkbcommon-x11-dev)",
         ));
+        if context.platform == TargetPlatform::LinuxAarch64Gnu {
+            found.push(native("lld", "ld.lld", "Install lld"));
+        }
     } else if let Some(triple) = context.platform.triple() {
         let linker = format!(
             "CARGO_TARGET_{}_LINKER",
@@ -139,6 +148,18 @@ mod tests {
         assert_eq!(name, "CARGO_ENCODED_RUSTFLAGS");
         assert!(flags.starts_with("-Cdebuginfo=0"), "{flags}");
         assert!(flags.ends_with(LLD), "{flags}");
+    }
+
+    #[test]
+    fn flags_the_user_set_for_the_target_stay() {
+        let theirs = |name: &str| {
+            (name == "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS")
+                .then(|| OsString::from("-Ctarget-cpu=native"))
+        };
+        let found = settings(TargetPlatform::LinuxX86_64Gnu, theirs).unwrap();
+        let flags = &found.env[0].1;
+        assert!(flags.starts_with("-Ctarget-cpu=native "), "{flags}");
+        assert!(flags.contains("-rpath,$ORIGIN"), "{flags}");
     }
 
     #[test]

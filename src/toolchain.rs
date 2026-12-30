@@ -1,7 +1,6 @@
 //! What building for Linux needs: the Rust target, and a C compiler and
 //! linker for it.
 
-use std::ffi::OsString;
 use std::path::PathBuf;
 
 use pulsar_platforms::{BuildSettings, Requirement, TargetContext, TargetPlatform, std_target};
@@ -18,50 +17,15 @@ const LINK_FLAGS: [&str; 2] = [
 const LLD: &str = "-Clink-arg=-fuse-ld=lld";
 
 pub(crate) fn build_settings(context: &TargetContext<'_>) -> Result<BuildSettings, String> {
-    settings(context.platform, |name| std::env::var_os(name))
+    BuildSettings::with_rust_flags(context.platform, &link_flags(context.platform))
 }
 
-fn settings(
-    platform: TargetPlatform,
-    set: impl Fn(&str) -> Option<OsString>,
-) -> Result<BuildSettings, String> {
-    let triple = platform
-        .triple()
-        .ok_or_else(|| format!("{} names no Rust target", platform.label()))?;
-    let mut ours: Vec<&str> = LINK_FLAGS.to_vec();
+fn link_flags(platform: TargetPlatform) -> Vec<&'static str> {
+    let mut flags = LINK_FLAGS.to_vec();
     if platform == TargetPlatform::LinuxAarch64Gnu {
-        ours.push(LLD);
+        flags.push(LLD);
     }
-    let text = |name: &str| set(name).map(|value| value.to_string_lossy().into_owned());
-    // Cargo reads the target's own variable only when no general one is set.
-    let general: Option<Vec<String>> = match (text("CARGO_ENCODED_RUSTFLAGS"), text("RUSTFLAGS")) {
-        (Some(encoded), _) => Some(encoded.split('').map(str::to_owned).collect()),
-        (None, Some(plain)) => Some(plain.split(' ').map(str::to_owned).collect()),
-        (None, None) => None,
-    };
-    let variable = match general {
-        Some(mut flags) => {
-            flags.retain(|flag| !flag.is_empty());
-            flags.extend(ours.iter().map(|flag| (*flag).to_owned()));
-            ("CARGO_ENCODED_RUSTFLAGS".to_owned(), flags.join(""))
-        }
-        // Cargo joins this with what the project's own configuration says.
-        // What the user's environment already holds in it stays.
-        None => {
-            let variable = format!(
-                "CARGO_TARGET_{}_RUSTFLAGS",
-                triple.replace('-', "_").to_uppercase()
-            );
-            let mut flags = ours.join(" ");
-            if let Some(theirs) = text(&variable).filter(|theirs| !theirs.trim().is_empty()) {
-                flags = format!("{} {flags}", theirs.trim());
-            }
-            (variable, flags)
-        }
-    };
-    Ok(BuildSettings {
-        env: vec![variable],
-    })
+    flags
 }
 
 pub(crate) fn requirements(context: &TargetContext<'_>) -> Vec<Requirement> {
@@ -136,30 +100,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_game_finds_the_libraries_beside_it() {
-        let found = settings(TargetPlatform::LinuxX86_64Gnu, |_| None).unwrap();
-        let (name, flags) = &found.env[0];
-        assert_eq!(name, "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS");
-        assert!(flags.contains("-rpath,$ORIGIN"), "{flags}");
-        assert!(!flags.contains("lld"), "{flags}");
-        let user = |name: &str| (name == "RUSTFLAGS").then(|| OsString::from("-Cdebuginfo=0"));
-        let found = settings(TargetPlatform::LinuxAarch64Gnu, user).unwrap();
-        let (name, flags) = &found.env[0];
-        assert_eq!(name, "CARGO_ENCODED_RUSTFLAGS");
-        assert!(flags.starts_with("-Cdebuginfo=0"), "{flags}");
-        assert!(flags.ends_with(LLD), "{flags}");
-    }
-
-    #[test]
-    fn flags_the_user_set_for_the_target_stay() {
-        let theirs = |name: &str| {
-            (name == "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS")
-                .then(|| OsString::from("-Ctarget-cpu=native"))
-        };
-        let found = settings(TargetPlatform::LinuxX86_64Gnu, theirs).unwrap();
-        let flags = &found.env[0].1;
-        assert!(flags.starts_with("-Ctarget-cpu=native "), "{flags}");
-        assert!(flags.contains("-rpath,$ORIGIN"), "{flags}");
+    fn only_arm64_names_its_linker() {
+        let flags = link_flags(TargetPlatform::LinuxX86_64Gnu);
+        assert!(
+            flags.contains(&"-Clink-arg=-Wl,-rpath,$ORIGIN"),
+            "{flags:?}"
+        );
+        assert!(!flags.contains(&LLD), "{flags:?}");
+        assert!(link_flags(TargetPlatform::LinuxAarch64Gnu).contains(&LLD));
     }
 
     #[test]

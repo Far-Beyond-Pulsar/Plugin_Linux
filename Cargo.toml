@@ -18,6 +18,8 @@ dll = ["dep:plugin_editor_api", "plugin_editor_api/editor", "plugin_editor_api/s
 pulsar_plugins = { workspace = true }
 # The platform contract this implements.
 pulsar_platforms = { workspace = true }
+# Running the package manager when the user asks for an install.
+smol = { workspace = true }
 plugin_editor_api = { workspace = true, optional = true }
 
 [lints]

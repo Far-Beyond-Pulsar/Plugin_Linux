@@ -3,8 +3,60 @@
 
 use std::ffi::OsString;
 use std::path::PathBuf;
+use std::time::Duration;
 
-use pulsar_platforms::{BuildSettings, Requirement, TargetContext, TargetPlatform, std_target};
+use pulsar_platforms::{
+    BuildSettings, Install, Requirement, TargetContext, TargetPlatform, std_target, tool,
+};
+
+/// Packages from a slow mirror.
+const INSTALL_LIMIT: Duration = Duration::from_secs(3600);
+
+/// The package managers an install is offered for, with what they are asked
+/// for: a compiler and linker, pkg-config and the development packages the
+/// engine links.
+const PACKAGES: [(&str, &[&str]); 3] = [
+    (
+        "apt-get",
+        &[
+            "install",
+            "-y",
+            "build-essential",
+            "pkg-config",
+            "libasound2-dev",
+            "libudev-dev",
+            "libfontconfig-dev",
+            "libxkbcommon-x11-dev",
+        ],
+    ),
+    (
+        "dnf",
+        &[
+            "install",
+            "-y",
+            "gcc",
+            "gcc-c++",
+            "pkgconf-pkg-config",
+            "alsa-lib-devel",
+            "systemd-devel",
+            "fontconfig-devel",
+            "libxkbcommon-x11-devel",
+        ],
+    ),
+    (
+        "pacman",
+        &[
+            "-S",
+            "--needed",
+            "--noconfirm",
+            "base-devel",
+            "alsa-lib",
+            "systemd-libs",
+            "fontconfig",
+            "libxkbcommon-x11",
+        ],
+    ),
+];
 
 /// What a game's program and libraries are linked with: each searches its own
 /// folder for the libraries beside it, and the engine's shared libraries link
@@ -77,6 +129,23 @@ pub(crate) fn requirements(context: &TargetContext<'_>) -> Vec<Requirement> {
         if context.platform == TargetPlatform::LinuxAarch64Gnu {
             found.push(native("lld", "ld.lld", "Install lld"));
         }
+        if found.iter().skip(1).any(Requirement::is_missing)
+            && let Some(offer) = packages_offer(on_path)
+        {
+            found = found
+                .into_iter()
+                .map(|requirement| {
+                    // Not the standard library's, or lld, which the offer lacks.
+                    if requirement.is_missing()
+                        && matches!(requirement.name.as_str(), "C compiler" | "pkg-config")
+                    {
+                        requirement.with_install(offer.clone())
+                    } else {
+                        requirement
+                    }
+                })
+                .collect();
+        }
     } else if let Some(triple) = context.platform.triple() {
         let linker = format!(
             "CARGO_TARGET_{}_LINKER",
@@ -85,6 +154,29 @@ pub(crate) fn requirements(context: &TargetContext<'_>) -> Vec<Requirement> {
         found.push(cross(std::env::var(linker).ok(), triple, on_path));
     }
     found
+}
+
+/// Installing the packages with this distribution's package manager, which
+/// asks for an administrator's password (`pkexec`).
+fn packages_offer(find: impl Fn(&str) -> Option<PathBuf>) -> Option<Install> {
+    let pkexec = find("pkexec")?;
+    let (manager, args, program) = PACKAGES
+        .iter()
+        .find_map(|(manager, args)| Some((*manager, *args, find(manager)?)))?;
+    Some(Install::new(
+        "a C compiler, pkg-config and the development packages the engine links",
+        format!("pkexec {manager} {}", args.join(" ")),
+        0,
+        "each package's own",
+        move |_| {
+            let program = program.to_string_lossy().into_owned();
+            let mut all = vec![program.as_str()];
+            all.extend_from_slice(args);
+            smol::block_on(tool::run_ok(&pkexec, &all, INSTALL_LIMIT))
+                .map(drop)
+                .map_err(|error| error.to_string())
+        },
+    ))
 }
 
 fn on_path(program: &str) -> Option<PathBuf> {
@@ -160,6 +252,21 @@ mod tests {
         let flags = &found.env[0].1;
         assert!(flags.starts_with("-Ctarget-cpu=native "), "{flags}");
         assert!(flags.contains("-rpath,$ORIGIN"), "{flags}");
+    }
+
+    #[test]
+    fn packages_are_offered_where_they_can_be_installed() {
+        let has = |tools: &'static [&str]| {
+            move |name: &str| tools.contains(&name).then(|| PathBuf::from(name))
+        };
+        let offer = packages_offer(has(&["pkexec", "dnf"])).expect("an offer");
+        assert!(
+            offer.source.starts_with("pkexec dnf install"),
+            "{}",
+            offer.source
+        );
+        assert!(packages_offer(has(&["pkexec"])).is_none());
+        assert!(packages_offer(has(&["apt-get"])).is_none());
     }
 
     #[test]
